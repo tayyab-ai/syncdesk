@@ -1,0 +1,279 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <title>SyncDesk Test Client</title>
+  <!-- Socket.io CDN se load ho raha hai -->
+  <script src="https://cdn.socket.io/4.7.5/socket.io.min.js"></script>
+  <style>
+    body { font-family: monospace; padding: 20px; background: #1a1a1a; color: #00ff00; }
+    button { 
+      padding: 10px 20px; margin: 5px; 
+      background: #333; color: #00ff00; 
+      border: 1px solid #00ff00; cursor: pointer; 
+      font-family: monospace;
+    }
+    button:hover { background: #00ff00; color: #000; }
+    #log { 
+      background: #000; padding: 15px; 
+      height: 400px; overflow-y: auto; 
+      border: 1px solid #333; margin-top: 20px;
+      white-space: pre-wrap;
+    }
+    input { 
+      padding: 8px; background: #333; 
+      color: #fff; border: 1px solid #555;
+      font-family: monospace; width: 150px;
+    }
+    .success { color: #00ff00; }
+    .error   { color: #ff4444; }
+    .info    { color: #4444ff; }
+    .warn    { color: #ffaa00; }
+  </style>
+</head>
+<body>
+
+<h2>🖥️ SyncDesk Test Client</h2>
+
+<div>
+  <button onclick="connectHost()">🔌 Connect as HOST</button>
+  <button onclick="connectGuest()">👥 Connect as GUEST</button>
+  <button onclick="disconnectAll()">❌ Disconnect All</button>
+</div>
+
+<div style="margin-top:15px;">
+  <input type="text" id="roomCodeInput" placeholder="Enter room code" maxlength="6">
+  <button onclick="joinRoom()">🚪 Join Room</button>
+</div>
+
+<div style="margin-top:10px;">
+  <button onclick="acceptPermission()">✅ Accept (Host)</button>
+  <button onclick="rejectPermission()">❌ Reject (Host)</button>
+  <button onclick="sendTestData()">📤 Send Test Data</button>
+  <button onclick="clearLog()">🗑️ Clear Log</button>
+</div>
+
+<div id="log">Waiting for actions...\n</div>
+
+<script>
+  // ─── State ───────────────────────────────────────────────────────────────
+  let hostSocket  = null;
+  let guestSocket = null;
+  let currentRoomCode = null;
+  let pendingPermissionCode = null;
+
+  const SERVER_URL = 'http://localhost:3000';
+
+  // ─── Logging Helper ──────────────────────────────────────────────────────
+  function log(msg, type = 'info') {
+    const div = document.getElementById('log');
+    const time = new Date().toLocaleTimeString();
+    const colors = {
+      success: 'color:#00ff00',
+      error:   'color:#ff4444',
+      info:    'color:#88aaff',
+      warn:    'color:#ffaa00',
+      data:    'color:#ffffff',
+    };
+    div.innerHTML += `<span style="${colors[type] || ''}">[${time}] ${msg}</span>\n`;
+    div.scrollTop = div.scrollHeight;
+  }
+
+  function clearLog() {
+    document.getElementById('log').innerHTML = 'Log cleared.\n';
+  }
+
+  // ─── HOST Connection ─────────────────────────────────────────────────────
+  function connectHost() {
+    if (hostSocket?.connected) {
+      log('Host already connected!', 'warn');
+      return;
+    }
+
+    log('Connecting as HOST...', 'info');
+    
+    hostSocket = io(SERVER_URL, { transports: ['websocket'] });
+
+    // Server automatically creates a room and sends this event
+    hostSocket.on('room_created', (data) => {
+      currentRoomCode = data.code;
+      log(`✅ HOST connected! Room Code: ${data.code}`, 'success');
+      log(`   Share this code with the guest device`, 'info');
+      log(`   Expires in: ${data.expiresIn / 1000}s if no one joins`, 'warn');
+      
+      // Show in input for easy copy
+      document.getElementById('roomCodeInput').value = data.code;
+    });
+
+    // Guest wants to join — host must accept or reject
+    hostSocket.on('permission_request', (data) => {
+      pendingPermissionCode = data.code;
+      log(`🔔 PERMISSION REQUEST RECEIVED!`, 'warn');
+      log(`   Guest ID: ${data.guestId}`, 'warn');
+      log(`   Click "Accept" or "Reject" button`, 'warn');
+    });
+
+    // Session is ready after acceptance
+    hostSocket.on('room_ready', (data) => {
+      log(`🚀 ROOM READY! Session is now ACTIVE`, 'success');
+      log(`   Host: ${data.hostId}`, 'success');
+      log(`   Guest: ${data.guestId}`, 'success');
+    });
+
+    // Relay events received from guest
+    hostSocket.on('mouse_event', (data) => {
+      log(`🖱️ Mouse event from guest: x=${data.x}, y=${data.y}`, 'data');
+    });
+
+    hostSocket.on('keyboard_event', (data) => {
+      log(`⌨️ Keyboard event from guest: key=${data.key}`, 'data');
+    });
+
+    // Peer disconnected
+    hostSocket.on('peer_disconnected', (data) => {
+      log(`💔 PEER DISCONNECTED: ${data.message}`, 'error');
+    });
+
+    hostSocket.on('disconnect', (reason) => {
+      log(`HOST disconnected: ${reason}`, 'error');
+    });
+
+    hostSocket.on('error', (data) => {
+      log(`❌ Error: ${data.message}`, 'error');
+    });
+  }
+
+  // ─── GUEST Connection ────────────────────────────────────────────────────
+  function connectGuest() {
+    if (guestSocket?.connected) {
+      log('Guest already connected!', 'warn');
+      return;
+    }
+
+    log('Connecting as GUEST...', 'info');
+
+    guestSocket = io(SERVER_URL, { transports: ['websocket'] });
+
+    // Guest bhi connect hone pe ek room create karta hai (ignore kar sakte ho)
+    guestSocket.on('room_created', (data) => {
+      log(`Guest socket connected (got own code: ${data.code} - ignore this)`, 'info');
+    });
+
+    guestSocket.on('awaiting_permission', (data) => {
+      log(`⏳ ${data.message}`, 'warn');
+    });
+
+    guestSocket.on('join_error', (data) => {
+      log(`❌ Join Error: ${data.message}`, 'error');
+    });
+
+    guestSocket.on('room_ready', (data) => {
+      log(`🚀 ROOM READY! Guest can now interact`, 'success');
+    });
+
+    guestSocket.on('room_rejected', (data) => {
+      log(`🚫 REJECTED: ${data.message}`, 'error');
+    });
+
+    // Screen data received from host
+    guestSocket.on('screen_data', (data) => {
+      log(`🖥️ Screen data received: ${JSON.stringify(data).substring(0, 80)}...`, 'data');
+    });
+
+    guestSocket.on('peer_disconnected', (data) => {
+      log(`💔 PEER DISCONNECTED: ${data.message}`, 'error');
+    });
+
+    guestSocket.on('disconnect', (reason) => {
+      log(`GUEST disconnected: ${reason}`, 'error');
+    });
+
+    guestSocket.on('connect', () => {
+      log('Guest socket connected to server', 'success');
+    });
+
+    guestSocket.on('error', (data) => {
+      log(`❌ Error: ${data.message}`, 'error');
+    });
+  }
+
+  // ─── Join Room ───────────────────────────────────────────────────────────
+  function joinRoom() {
+    const code = document.getElementById('roomCodeInput').value.trim();
+    
+    if (!code || code.length !== 6) {
+      log('❌ Please enter a valid 6-digit room code', 'error');
+      return;
+    }
+
+    if (!guestSocket?.connected) {
+      log('❌ Connect as GUEST first!', 'error');
+      return;
+    }
+
+    log(`Joining room: ${code}`, 'info');
+    guestSocket.emit('join_room', { code });
+  }
+
+  // ─── Permission Response ─────────────────────────────────────────────────
+  function acceptPermission() {
+    if (!hostSocket?.connected || !pendingPermissionCode) {
+      log('❌ No pending permission request or host not connected', 'error');
+      return;
+    }
+    
+    log('Sending ACCEPT...', 'info');
+    hostSocket.emit('permission_response', {
+      code:     pendingPermissionCode,
+      decision: 'accepted',
+    });
+    pendingPermissionCode = null;
+  }
+
+  function rejectPermission() {
+    if (!hostSocket?.connected || !pendingPermissionCode) {
+      log('❌ No pending permission request or host not connected', 'error');
+      return;
+    }
+
+    log('Sending REJECT...', 'info');
+    hostSocket.emit('permission_response', {
+      code:     pendingPermissionCode,
+      decision: 'rejected',
+    });
+    pendingPermissionCode = null;
+  }
+
+  // ─── Send Test Data ──────────────────────────────────────────────────────
+  function sendTestData() {
+    // Guest sends mouse + keyboard events to host
+    if (guestSocket?.connected) {
+      guestSocket.emit('mouse_event', { x: 100, y: 200, type: 'move' });
+      guestSocket.emit('keyboard_event', { key: 'a', type: 'keydown' });
+      log('📤 Guest sent: mouse_event + keyboard_event', 'info');
+    }
+
+    // Host sends screen data to guest
+    if (hostSocket?.connected) {
+      hostSocket.emit('screen_data', { 
+        frame: 'base64encodeddata...', 
+        width: 1920, 
+        height: 1080 
+      });
+      log('📤 Host sent: screen_data', 'info');
+    }
+  }
+
+  // ─── Disconnect ──────────────────────────────────────────────────────────
+  function disconnectAll() {
+    if (hostSocket)  hostSocket.disconnect();
+    if (guestSocket) guestSocket.disconnect();
+    hostSocket  = null;
+    guestSocket = null;
+    currentRoomCode = null;
+    pendingPermissionCode = null;
+    log('All connections closed', 'warn');
+  }
+</script>
+</body>
+</html>
